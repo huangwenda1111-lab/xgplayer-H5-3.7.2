@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="no-referrer" />
+  <title>直播</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xgplayer@latest/dist/index.min.css" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
+    #player-wrap { width: 100vw; height: 100vh; position: relative; }
+    #native-video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+      display: block;
+    }
+    #tip {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      color: #fff;
+      font-size: 16px;
+      font-family: -apple-system, sans-serif;
+      background: rgba(0,0,0,0.6);
+      padding: 10px 18px;
+      border-radius: 6px;
+      pointer-events: none;
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+  <div id="player-wrap"></div>
+
+  <script>
+    /* ===== 流地址配置 —— 替换成你自己的直播地址 ===== */
+    var STREAMS = {
+      flv: 'http://vrllive.gkk.cn/live/18tv8ik9ol0p1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p1qaz2wsx3edc4rfv5tgb6.flv',
+      hls: 'http://vrllive.gkk.cn/live/18tv8ik9ol0p1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p1qaz2wsx3edc4rfv5tgb6.m3u8'
+    };
+
+    /* ===== 环境检测 ===== */
+    var UA = navigator.userAgent.toLowerCase();
+    var isIOS = /iphone|ipad|ipod/.test(UA)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var isAndroid = /android/.test(UA);
+    var _v = document.createElement('video');
+    var nativeHlsSupported = _v.canPlayType('application/vnd.apple.mpegurl') !== '';
+    var mseSupported = !!(window.MediaSource || window.WebKitMediaSource);
+
+    var wrap = document.getElementById('player-wrap');
+
+    /* ============================================================
+       iOS 分支：直接用原生 <video> 播放 HLS（m3u8）
+       - 不经过 xgplayer，避免其内部设置 crossOrigin 导致跨域 HLS 需要 CORS
+       - 不设置 crossOrigin 属性，行为与"直接在浏览器打开 URL"一致
+       - playsinline / webkit-playsinline 防止强制全屏
+       ============================================================ */
+    if (isIOS && nativeHlsSupported) {
+      var video = document.createElement('video');
+      video.id = 'native-video';
+      video.src = STREAMS.hls;
+      video.controls = true;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.setAttribute('x5-playsinline', '');
+      video.autoplay = false;
+      video.preload = 'auto';
+      // 关键：不设置 crossOrigin，跨域 m3u8 即可像直接打开 URL 一样播放
+      wrap.appendChild(video);
+
+      var tip = document.createElement('div');
+      tip.id = 'tip';
+      tip.textContent = '点击播放';
+      wrap.appendChild(tip);
+
+      video.addEventListener('playing', function () {
+        if (tip && tip.parentNode) { tip.parentNode.removeChild(tip); }
+      });
+      video.addEventListener('error', function () {
+        tip.textContent = '加载失败，请刷新重试';
+      });
+
+      // 尝试自动播放（iOS 要求静音才允许自动播放，这里不静音，失败则等用户点击）
+      video.play().catch(function () {
+        console.log('iOS 自动播放被阻止，等待用户点击');
+      });
+
+    } else {
+      /* ============================================================
+         非 iOS 分支：继续使用 xgplayer，安卓优先 FLV，降级 HLS
+         ============================================================ */
+      var CDN_BUILDERS = [
+        function (pkg, path) { return 'https://cdn.jsdelivr.net/npm/' + pkg + '@latest/' + path; },
+        function (pkg, path) { return 'https://unpkg.com/' + pkg + '@latest/' + path; },
+        function (pkg, path) { return 'https://unpkg.byted-static.com/' + pkg + '/@latest/' + path; }
+      ];
+
+      function loadScript(pkg, path, callback) {
+        var index = 0;
+        function tryNext() {
+          if (index >= CDN_BUILDERS.length) { callback(new Error('CDN 全部失败: ' + pkg)); return; }
+          var url = CDN_BUILDERS[index](pkg, path);
+          index++;
+          var s = document.createElement('script');
+          s.src = url;
+          s.onload = function () { console.log('[OK]', pkg, '←', url); callback(null); };
+          s.onerror = function () { console.warn('[FAIL]', pkg, '←', url); tryNext(); };
+          document.head.appendChild(s);
+        }
+        tryNext();
+      }
+
+      function loadAll(callback) {
+        loadScript('xgplayer', 'dist/index.min.js', function (err) {
+          if (err) { callback(err); return; }
+          loadScript('xgplayer-flv', 'dist/index.min.js', function () {
+            loadScript('xgplayer-hls', 'dist/index.min.js', function () { callback(null); });
+          });
+        });
+      }
+
+      function decideProtocol() {
+        if (isAndroid) return mseSupported ? 'flv' : 'hls';
+        return mseSupported ? 'flv' : 'hls';
+      }
+
+      var player = null;
+      function buildPlayer(protocol) {
+        var PlayerCtor = window.Player;
+        var FlvPlugin = window.FlvPlayer;
+        var HlsPlugin = window.HlsPlayer;
+        if (!PlayerCtor) { console.error('Player 未加载'); return; }
+        if (player) { try { player.destroy(); } catch (e) {} player = null; }
+
+        var url = STREAMS[protocol];
+        var config = {
+          id: 'player-wrap',
+          url: url,
+          isLive: true,
+          autoplay: false,
+          playsinline: true,
+          width: '100%',
+          height: '100%',
+          controls: true,
+          controlBar: { autoHide: true, autoHideTime: 3000 },
+          retryCount: 3,
+          retryDelay: 1000
+        };
+
+        if (protocol === 'flv') {
+          if (!mseSupported || !FlvPlugin) { return buildPlayer('hls'); }
+          config.plugins = [FlvPlugin];
+          config.flv = {
+            retryCount: 3, retryDelay: 1000, loadTimeout: 15000,
+            maxReaderInterval: 10000, targetLatency: 5, maxLatency: 10, bufferBehind: 10
+          };
+        } else {
+          if (!nativeHlsSupported && HlsPlugin) {
+            config.plugins = [HlsPlugin];
+            config.hls = { liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 10, lowLatencyMode: true };
+          }
+        }
+
+        try { player = new PlayerCtor(config); }
+        catch (e) { console.error('播放器创建失败:', e); }
+      }
+
+      loadAll(function (err) {
+        if (err) { console.error('脚本加载失败:', err); return; }
+        buildPlayer(decideProtocol());
+      });
+    }
+  </script>
+</body>
+</html>
